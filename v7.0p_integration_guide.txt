@@ -1,0 +1,113 @@
+Rate_Methodology v7.0p Integration Guide
+==========================================
+
+HOW TO CREATE v7.0p FROM v7.0o
+------------------------------
+
+1. Open Rate_Methodology_v7.0o.csv
+2. Append ALL rows from Rate_Methodology_v7.0p_delta.csv (skip the header row)
+3. Review for CONFLICTS (see below)
+4. Save as Rate_Methodology_v7.0p.csv
+
+CONFLICT RESOLUTION
+-------------------
+The delta rows will override broader catch-all rules automatically via specificity
+scoring (cohort-specific beats ALL; narrower MOB range beats wider). However, check
+for EXISTING cohort-specific rules in v7.0o that overlap these MOB ranges:
+
+  NON PRIME conflicts to check:
+  - Any existing MOB 13-36 or MOB 13-96 cohort-specific rules for 202404-202509
+    that use StaticCohortAvg, SegMedian, or CohortAvg -> REMOVE these; replaced
+    by the new ShapeBorrowScaled(202201) rows
+  - Any existing MOB 37-96 cohort-specific rules for 202404-202509 -> REMOVE these;
+    replaced by the new StaticCohortAvg(3) tail rows
+  - Existing near-term rules (e.g. MOB 3-12 for 202506-202509) should be KEPT;
+    they cover a different MOB range and will coexist correctly
+
+  NRP-M conflicts to check:
+  - 202501, 202502, 202503: REMOVE any existing DonorCohort:202405 rules
+  - 202406, 202409, 202410: No existing cohort-specific rules expected (currently
+    falling through to ALL catch-all), but verify
+  - 202505, 202506: REMOVE any existing DonorCohort:202405 rules if present
+  - 202507, 202508, 202509: Verify no existing NRP-M cohort-specific rules
+
+WHAT THE DELTA CONTAINS (47 rows total)
+----------------------------------------
+
+SECTION 1: NON PRIME Full-Curve Fixes (36 rows)
+  Cohorts: 202404 through 202509 (18 cohorts x 2 rows each)
+
+  Row type A - Mid-life declining shape:
+    MOB 13-36, ShapeBorrowScaled(202201, additive:3)
+    - Borrows the declining collection rate shape from mature 202201 donor
+    - Level anchored to target cohort's own last 3 actual MOBs (at MOB >= 3)
+    - Replaces flat StaticCohortAvg/SegMedian that held rates constant forever
+    - For cohorts with actuals past MOB 13 (e.g. 202404 at MOB 21), the rule
+      only applies to forecast MOBs within the 13-36 range (actuals are untouched)
+
+  Row type B - Late-life tail hold:
+    MOB 37-96, StaticCohortAvg(3)
+    - Holds collection rate at the level reached at end of mid-life decline
+    - Collections typically stabilise after MOB 36 as remaining book is seasoned
+
+SECTION 2: NRP-M Variance Fixes (11 rows)
+  Priority 1 - Under-forecasting young cohorts (3 rows):
+    202507: ShapeBorrowScaled(202408, additive:2) MOB 3-96
+    202508: ShapeBorrowScaled(202408, additive:1) MOB 3-96
+    202509: DonorCohort(202408) MOB 3-96 (no own actuals for ShapeBorrowScaled)
+
+  Priority 2 - Remove 202405 donor bias (3 rows):
+    202501, 202502, 202503: StaticCohortAvg(3) MOB 3-96
+    These cohorts have enough own actuals; 202405 donor systematically over-forecasts
+
+  Priority 3 - Level-correct downward (2 rows):
+    202505, 202506: ShapeBorrowScaled(202405, additive:3) MOB 3-96
+    Keeps 202405 shape but anchors to target's own lower level
+
+  Priority 4 - Tighten CohortAvg lookback (3 rows):
+    202406, 202409, 202410: StaticCohortAvg(3) MOB 3-96
+    Replaces all-cohort CohortAvg with own last 3 actuals
+
+ASSUMPTIONS TO VERIFY
+---------------------
+1. MATURE DONOR = 202201
+   - Assumed to have actual data through MOB 50+ with declining mid-life rates
+   - If 202101 is a better fit (more data, smoother shape), swap Param1 in all
+     NON PRIME ShapeBorrowScaled rows from 202201 to 202101
+   - VERIFY: Check 202201 Coll_Principal rates at MOB 13-36 on Extended_Curves
+     sheet -- they must show a declining pattern
+
+2. additive:3 FOR ALL MID-LIFE RULES
+   - Uses mean of last 3 actual MOBs (at MOB >= 3) as level anchor
+   - For cohorts with few actuals above MOB 3, Lc may be based on <3 datapoints
+   - Consider additive:6 for more stability if level anchors look noisy
+
+3. NRP-M ACTUAL COUNTS
+   - Assumed NRP-M cohort actual counts roughly mirror NON PRIME counts
+   - 202507 NRP-M assumed to have actuals at MOB >= 3 (needed for additive:2)
+   - If 202507 NRP-M has NO actuals at MOB >= 3, change to DonorCohort(202408)
+   - 202509 NRP-M assumed to have 0 usable actuals -> DonorCohort used
+
+4. MOB 37-96 TAIL TREATMENT
+   - StaticCohortAvg(3) holds the rate flat from MOB 37 onward
+   - Alternative: ShapeBorrowScaled(202201, additive:3) for MOB 37-96 would
+     continue borrowing the donor's late-life shape. Use if 202201 shows
+     continued decline past MOB 36
+
+5. 202201 NRP-M (39.1% VARIANCE)
+   - NOT addressed in this delta (Priority 5 in handover)
+   - Likely immaterial noise from near-zero balances at MOB 46-48
+   - Check GBP balance before deciding
+
+AFTER INTEGRATION: VERIFICATION STEPS
+--------------------------------------
+1. Run model with Rate_Methodology_v7.0p.csv
+2. Check 3_Extended_Curves sheet:
+   - NON PRIME 202404-202412: rates should decline through MOB 13-36, then flatten
+   - NRP-M fixed cohorts: rates should be closer to actuals
+3. Check 14_Backtest_Comparison:
+   - Near-term variances (Oct-Jan) should remain acceptable
+   - If any new variance spikes, check the specific cohort's rule chain
+4. Spot-check that the ShapeBorrowScaled code fix (ascending=True at line 1900)
+   is still in place -- do not revert
+5. Check 4_Methodology_Applied to confirm correct approach tags on affected cohorts
